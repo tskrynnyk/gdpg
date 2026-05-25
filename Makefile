@@ -8,7 +8,9 @@ $(SRC):
 
 go.sum: go.mod
 	go mod tidy
-	#go mod download
+
+test:
+	go test -v ./...
 
 install: $(BIN)
 	install -m 0755 $< ~/bin
@@ -17,5 +19,5 @@ clean:
 	go clean
 	rm -f $(BIN)
 
-.PHONY: install clean
+.PHONY: test install clean 
 
