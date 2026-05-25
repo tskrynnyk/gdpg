@@ -1,165 +1,149 @@
 package main
 
 import (
-	//"log"
 	"crypto/sha256"
 	"encoding/base64"
-	"fmt"
-	"os"
-	"net"
+	"errors"
 	"flag"
-	"strings"
+	"fmt"
+	"net"
+	"os"
 	"regexp"
+	"strings"
+
 	clipboard "github.com/tiagomelo/go-clipboard/clipboard"
 )
 
-// err := clipboard.Init()
-// if err != nil {
-// 	panic(err)
-// }
-
-func getSum256(t string) []byte {
-	s := sha256.Sum256([]byte(t))
-	return s[0:]
+type Options struct {
+	User       string
+	Host       string
+	Service    string
+	Counter    int
+	ChunkCount int
+	ChunkSize  int
+	Separator  string
+	Numeric    bool
+	Copy       bool
+	Verbose    bool
 }
 
-func getBase64(t []byte) string {
-	return base64.StdEncoding.EncodeToString(t)
+func getBase64(data []byte) string {
+	return base64.StdEncoding.EncodeToString(data)
 }
 
-func getIP(t string) string {
-	ip, err := net.LookupIP(t)
+func getSum256(input string) []byte {
+	hash := sha256.Sum256([]byte(input))
+	return hash[:]
+}
+
+func resolveHost(host string) (string, error) {
+	ips, err := net.LookupIP(host)
 	if err != nil {
-		fmt.Println("Host error:", err)
-		os.Exit(301)
+		return "", fmt.Errorf("host lookup error: %w", err)
 	}
-	return ip[0].String()
+	if len(ips) == 0 {
+		return "", errors.New("no IP addresses found for host")
+	}
+	return ips[0].String(), nil
 }
 
-func getDP() (result string) {
-	var d string
-	if dp := os.Getenv("DPG_PHRASE"); dp != "" {
-		decode, err := base64.StdEncoding.DecodeString(dp)
+func getMasterPhrase() (string, error) {
+	encoded := os.Getenv("DPG_PHRASE")
+	if encoded == "" {
+		return "", errors.New("environment variable DPG_PHRASE not set")
+	}
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", fmt.Errorf("phrase decode error: %w", err)
+	}
+	return string(decoded), nil
+}
+
+func GeneratePassword(opt Options) (string, error) {
+	phrase, err := getMasterPhrase()
+	if err != nil {
+		return "", err
+	}
+	phraseHash := getSum256(phrase)
+
+	host := opt.Host
+	if host != "" && !opt.Numeric {
+		resolved, err := resolveHost(host)
 		if err != nil {
-			fmt.Println("Phrase decode error:", err)
-			os.Exit(202)
-		} else {
-			d = string(decode)
+			return "", err
 		}
-	} else {
-		fmt.Println("Phrase not set.")
-		os.Exit(201)
-	}
-	return d
-}
-
-func main() {
-	var user    string
-	var host    string
-	var service string
-	var noc  	int
-	var counter int
-	var sep     string
-	var chunk   int
-	var delim   string
-	var numeric bool
-	var verbose bool
-	var copy2c  bool
-	var phrase  []byte
-
-	delim = ";"
-
-	if len(os.Args[1:]) < 1 {
-		os.Exit(100)
-	}
-
-	flag.StringVar(&user,    "u",    "", "Username")
-	flag.StringVar(&host,    "d",    "", "Host")
-	flag.StringVar(&service, "s", "ssh", "Service")
-	flag.IntVar(&noc,        "l",     3, "Number of chunks")
-	flag.IntVar(&counter,    "m",     0, "Counter")
-	flag.StringVar(&sep,     "p",   "-", "Separator")
-	flag.IntVar(&chunk,      "k",     4, "Chunk size")
-	flag.BoolVar(&numeric,   "n", false, "Don't lookup")
-	flag.BoolVar(&copy2c,    "c", false, "Copy to clipboard")
-	flag.BoolVar(&verbose,   "v", false, "Verbose")
-
-	flag.Usage = func() {
-		fmt.Printf("Usage:\n")
-		fmt.Printf("  gdpg -s ssh -u username -d host\n")
-		fmt.Printf("  gdpg -u username@host\n\n")
-		fmt.Printf("Parameters:\n")
-		flag.PrintDefaults()
-	}
-
-	flag.Parse()
-
-	phrase = getSum256(getDP())
-
-	if host == "" {
-		//if strings.Contains(user, "@") {
-		//u, h, found := strings.Cut(user, "@")
-		//if found {
-		//    user = u
-		//    host = h
-		//}
-		if lid := strings.LastIndex(user, "@"); lid != -1 {
-			host = user[lid+1:]
-			user = user[:lid]
-		}
-	}
-
-	if host != "" && !numeric {
-		host = getIP(host)
+		host = resolved
 	}
 
 	src := []string{
-		fmt.Sprintf("%s",user),
-		fmt.Sprintf("%s",host),
-		fmt.Sprintf("%s",service),
-		fmt.Sprintf("%d",counter),
-		fmt.Sprintf("%x",phrase),
+		opt.User,
+		host,
+		opt.Service,
+		fmt.Sprintf("%d", opt.Counter),
+		fmt.Sprintf("%x", phraseHash),
 	}
 
-	t := strings.Join(src, delim)
+	fullString := strings.Join(src, ";")
+	sum := getSum256(fullString)
+	b64Str := getBase64(sum)
 
-	sum := getSum256(t)
+	reAlnum := regexp.MustCompile("[0-9A-Za-z]+")
+	alnumMatch := reAlnum.FindAllString(b64Str, -1)
+	cleanStr := strings.Replace(strings.Join(alnumMatch, " "), " ", "", -1)
 
-	bstr := getBase64(sum)
+	reChunk := regexp.MustCompile(fmt.Sprintf("[0-9A-Za-z]{%v}", opt.ChunkSize))
+	chunks := reChunk.FindAllString(cleanStr, -1)
 
-	r := regexp.MustCompile("[0-9A-Za-z]+")
+	if len(chunks) < opt.ChunkCount {
+		return "", errors.New("not enough data to generate requested number of chunks")
+	}
 
-	rstr := r.FindAllString(bstr, -1)
-	ststr := strings.Replace(strings.Join(rstr, " "), " ", "", -1)
+	password := strings.Join(chunks[:opt.ChunkCount], opt.Separator)
+	
+	if opt.Verbose {
+		fmt.Printf("Source: %s;%d\n", fullString, opt.ChunkCount)
+	}
 
-	//rr := regexp.MustCompile(`[0-9A-Za-z]{4}`)
-	rr := regexp.MustCompile(fmt.Sprintf("[0-9A-Za-z]{%v}",chunk))
-	spstr := rr.FindAllString(ststr, -1)
+	return password, nil
+}
 
-	//fmt.Printf("bstr:  %s\n", bstr)
-	//fmt.Printf("rstr:  %s\n", rstr)
-	//fmt.Printf("ststr: %s\n", ststr)
-	//fmt.Printf("spstr: %s\n", spstr)
+func main() {
+	var opt Options
 
-	sl := spstr[:noc]
+	flag.StringVar(&opt.User, "u", "", "Username")
+	flag.StringVar(&opt.Host, "d", "", "Host")
+	flag.StringVar(&opt.Service, "s", "ssh", "Service")
+	flag.IntVar(&opt.ChunkCount, "l", 3, "Number of chunks")
+	flag.IntVar(&opt.Counter, "m", 0, "Counter")
+	flag.StringVar(&opt.Separator, "p", "-", "Separator")
+	flag.IntVar(&opt.ChunkSize, "k", 4, "Chunk size")
+	flag.BoolVar(&opt.Numeric, "n", false, "Don't lookup IP")
+	flag.BoolVar(&opt.Copy, "c", false, "Copy to clipboard")
+	flag.BoolVar(&opt.Verbose, "v", false, "Verbose output")
 
-	pass := strings.Join(sl, sep)
+	flag.Parse()
 
-	if verbose {
-		fmt.Printf("src  : %s%s%d\n", t, delim, noc)
-		fmt.Printf("pass : %s\n", pass)
-	} else {
-		if copy2c {
-			c := clipboard.New()
-			if err := c.CopyText(pass); err != nil {
-				fmt.Println(err)
-				os.Exit(1)
-			}
-			// fmt.Printf("text \"%s\" was copied into clipboard. Paste it elsewhere.\n", text)
-			fmt.Printf("Copied into clipboard.\n")
-		} else {
-			fmt.Printf("%s\n", pass)
+	if opt.Host == "" {
+		if idx := strings.LastIndex(opt.User, "@"); idx != -1 {
+			opt.Host = opt.User[idx+1:]
+			opt.User = opt.User[:idx]
 		}
 	}
 
+	pass, err := GeneratePassword(opt)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+
+	if opt.Copy {
+		c := clipboard.New()
+		if err := c.CopyText(pass); err != nil {
+			fmt.Fprintf(os.Stderr, "Clipboard error: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println("Copied into clipboard.")
+	} else {
+		fmt.Println(pass)
+	}
 }
